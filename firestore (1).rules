@@ -1,0 +1,79 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function isAdmin() {
+      return signedIn()
+          && request.auth.token.email == "rajplays66@gmail.com"
+          && request.auth.token.email_verified == true;
+    }
+
+    // Shop products: everyone reads, only the admin changes them.
+    match /products/{id} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // Orders: a signed-in customer creates their own (always "pending"), reads their own,
+    // and may cancel while pending. The admin manages everything.
+    match /orders/{id} {
+      allow create: if signedIn()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.keys().hasOnly(['uid','email','code','name','phone','address','productId','productName','price','qty','payMethod','txnId','note','status','stockApplied','createdAt','updatedAt','history'])
+        && request.resource.data.status == 'pending'
+        && request.resource.data.stockApplied == false
+        && request.resource.data.qty is int
+        && request.resource.data.qty >= 1 && request.resource.data.qty <= 5
+        && request.resource.data.phone is string && request.resource.data.phone.size() >= 6
+        && request.resource.data.history.size() == 1;
+      allow read: if signedIn() && (resource.data.uid == request.auth.uid || isAdmin());
+      allow update: if isAdmin()
+        || (signedIn() && resource.data.uid == request.auth.uid
+            && resource.data.status == 'pending'
+            && request.resource.data.status == 'cancelled'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','updatedAt','history']));
+      allow delete: if isAdmin();
+    }
+
+    // Reviews: public can read approved ones. One review per user per product (id = productId__uid).
+    match /reviews/{id} {
+      allow read: if resource.data.status == 'approved'
+                  || (signedIn() && resource.data.uid == request.auth.uid)
+                  || isAdmin();
+      allow create: if signedIn()
+        && id == request.resource.data.productId + '__' + request.auth.uid
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.keys().hasOnly(['productId','uid','name','rating','text','status','verified','orderId','createdAt'])
+        && request.resource.data.status == 'approved'
+        && request.resource.data.rating is int
+        && request.resource.data.rating >= 1 && request.resource.data.rating <= 5
+        && request.resource.data.text is string && request.resource.data.text.size() <= 600
+        && (request.resource.data.verified == false
+            || (request.resource.data.verified == true
+                && get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)).data.uid == request.auth.uid
+                && get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)).data.productId == request.resource.data.productId
+                && get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)).data.status == 'delivered'));
+      allow update: if isAdmin()
+        || (signedIn() && resource.data.uid == request.auth.uid
+            && request.resource.data.rating is int
+            && request.resource.data.rating >= 1 && request.resource.data.rating <= 5
+            && request.resource.data.text.size() <= 600
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['rating','text','updatedAt']));
+      allow delete: if isAdmin() || (signedIn() && resource.data.uid == request.auth.uid);
+    }
+
+    // Per-user private data (synced wishlist).
+    match /users/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow write: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['wishlist','updatedAt'])
+        && request.resource.data.wishlist.size() <= 100;
+    }
+
+    // Everything else is locked.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
